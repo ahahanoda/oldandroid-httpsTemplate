@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+# CI（またはローカル）で生成する
+app/src/main/res/raw/truststore.bks

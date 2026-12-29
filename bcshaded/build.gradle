@@ -1,0 +1,20 @@
+// Android 2.3 はブートクラスパスに古い org.bouncycastle を内蔵していて、
+// アプリ側の同名クラスより優先される。衝突を避けるためパッケージ名を変えて同梱する。
+apply plugin: 'java-library'
+apply plugin: 'com.github.johnrengelman.shadow'
+
+sourceCompatibility = JavaVersion.VERSION_1_7
+targetCompatibility = JavaVersion.VERSION_1_7
+
+dependencies {
+    implementation 'org.bouncycastle:bcprov-jdk15on:1.68'
+    implementation 'org.bouncycastle:bctls-jdk15on:1.68'
+}
+
+shadowJar {
+    relocate 'org.bouncycastle', 'io.github.ahahanoda.shaded.bc'
+    // Java 9 以降向けクラスと署名ファイルは DEX 変換の邪魔になるので除く
+    exclude 'META-INF/versions/**'
+    exclude 'module-info.class'
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+}

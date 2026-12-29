@@ -1,0 +1,75 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # sdkmanager は Java 17 が必要なので、Java 8 に切り替える前に SDK を入れる
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-28 build-tools;28.0.3'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+
+      - name: Generate truststore.bks
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          dl() { curl -fsSL --retry 3 -o "$work/$1" "$2"; }
+          dl bcprov.jar https://repo1.maven.org/maven2/org/bouncycastle/bcprov-jdk15on/1.68/bcprov-jdk15on-1.68.jar
+          dl isrg-root-x1.pem https://letsencrypt.org/certs/isrgrootx1.pem
+          dl digicert-g2.pem https://cacerts.digicert.com/DigiCertGlobalRootG2.crt.pem
+          # 上の2つだけでは他の認証局のサイトに繋がらないため、Mozilla のルート一式も入れる
+          dl mozilla.pem https://curl.se/ca/cacert.pem
+          awk -v dir="$work" '/BEGIN CERTIFICATE/{n++; f=sprintf("%s/mozilla-%03d.pem", dir, n); p=1}
+               p{print > f} /END CERTIFICATE/{p=0; close(f)}' "$work/mozilla.pem"
+          rm "$work/mozilla.pem"
+
+          out=app/src/main/res/raw/truststore.bks
+          mkdir -p "$(dirname "$out")"
+          rm -f "$out"
+          for pem in "$work"/*.pem; do
+            keytool -importcert -noprompt \
+              -alias "$(basename "$pem" .pem)" -file "$pem" \
+              -keystore "$out" -storetype BKS -storepass changeit \
+              -providerclass org.bouncycastle.jce.provider.BouncyCastleProvider \
+              -providerpath "$work/bcprov.jar" > /dev/null
+          done
+          echo "証明書: $(ls "$work"/*.pem | wc -l) 件 / $(stat -c %s "$out") bytes"
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Check DEX
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          if unzip -l "$apk" | grep -q 'classes2\.dex'; then echo "MultiDex になっています"; exit 1; fi
+          unzip -p "$apk" classes.dex > /tmp/classes.dex
+          echo "メソッド参照数: $(od -An -tu4 -j88 -N4 /tmp/classes.dex | tr -d ' ') / 65536"
+          if grep -aq 'Lorg/bouncycastle/' /tmp/classes.dex; then
+            echo "名前を変更していない BouncyCastle が混入しています"; exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Live HTTPS test (example.com / github.com)
+        run: ./gradlew testDebugUnitTest --stacktrace --info
