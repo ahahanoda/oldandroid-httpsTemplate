@@ -73,3 +73,44 @@ jobs:
 
       - name: Live HTTPS test (example.com / github.com)
         run: ./gradlew testDebugUnitTest --stacktrace --info
+
+  # app/build.gradle の versionName に対応するリリースが無いときだけ、APK を公開する
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-debug
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n "s/^ *versionName '\(.*\)'.*/\1/p" app/build.gradle)"
+          test -n "$version"
+          tag="v$version"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag は公開済みです。新しく公開するには versionName を上げてください。"
+            exit 0
+          fi
+          apk="oldandroid-httpsTemplate-$tag-debug.apk"
+          cp dist/app-debug.apk "$apk"
+          sha="$(sha256sum "$apk" | cut -d' ' -f1)"
+          cat > notes.md <<NOTES
+          Debug-signed APK for Android 2.3.3+ (API 10). HTTPS with TLS 1.2 + SNI and bundled root certificates.
+          Android 2.3.3 以降 (API 10) 向けのデバッグ署名 APK です。TLS 1.2 + SNI と内蔵ルート証明書で HTTPS 通信します。
+
+          - [README (English)](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md)
+          - [日本語](https://github.com/$GITHUB_REPOSITORY/blob/$tag/%E6%97%A5%E6%9C%AC%E8%AA%9E.md)
+
+          SHA-256: \`$sha\`
+          NOTES
+          gh release create "$tag" "$apk" --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md
